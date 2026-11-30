@@ -1591,6 +1591,7 @@ export default function SolicitacoesApp() {
 
     if (!statusAprovado && !motivoRecusaInput.trim()) {
       toast.error('Informe o motivo da recusa!');
+      { const t = document.getElementById('motivo-recusa'); if (t) { t.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => t.focus(), 300); } }
       return;
     }
 
@@ -3470,15 +3471,21 @@ export default function SolicitacoesApp() {
               </div>
             )}
 
-            {(modalAprovacao.anexos || []).length > 0 && (
+            {/* Recusar / Aprovar logo abaixo das observações (os anexos ficam no fim da janela) */}
+            <div className="grid grid-cols-2 gap-3 mb-4">
               <button
-                type="button"
-                onClick={() => setAnexosAbertoId(modalAprovacao.id)}
-                className="w-full mb-4 inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-sm font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition"
+                onClick={() => handleAprovarRecusar(false)}
+                className="w-full bg-rose-600 hover:bg-rose-700 text-white py-2.5 rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 shadow-sm"
               >
-                <Paperclip className="w-4 h-4" /> Ver anexos ({modalAprovacao.anexos.length})
+                <XCircle className="w-4 h-4" /> Recusar (NÃO)
               </button>
-            )}
+              <button
+                onClick={() => handleAprovarRecusar(true)}
+                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 shadow-sm"
+              >
+                <CheckCircle2 className="w-4 h-4" /> Aprovar (SIM)
+              </button>
+            </div>
 
             {blocoHistorico(modalAprovacao)}
 
@@ -3504,26 +3511,12 @@ export default function SolicitacoesApp() {
                 <label className="block text-xs font-semibold text-slate-600 mb-1">Motivo da Recusa (Obrigatório se Negar)</label>
                 <textarea
                   rows={2}
+                  id="motivo-recusa"
                   placeholder="Ex: TÍTULO VENCIDO / EM ANÁLISE PELO CRÉDITO..."
                   value={motivoRecusaInput}
                   onChange={(e) => setMotivoRecusaInput(e.target.value)}
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                 />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 pt-2">
-                <button
-                  onClick={() => handleAprovarRecusar(false)}
-                  className="w-full bg-rose-600 hover:bg-rose-700 text-white py-2 rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 shadow-sm"
-                >
-                  <XCircle className="w-4 h-4" /> Recusar (NÃO)
-                </button>
-                <button
-                  onClick={() => handleAprovarRecusar(true)}
-                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 shadow-sm"
-                >
-                  <CheckCircle2 className="w-4 h-4" /> Aprovar (SIM)
-                </button>
               </div>
 
               {!aguardandoCadastro(modalAprovacao) && (
@@ -3543,6 +3536,16 @@ export default function SolicitacoesApp() {
                   className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition"
                 >
                   <RotateCcw className="w-4 h-4" /> Reabrir para análise
+                </button>
+              )}
+
+              {(modalAprovacao.anexos || []).length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setAnexosAbertoId(modalAprovacao.id)}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition"
+                >
+                  <Paperclip className="w-4 h-4" /> Ver anexos ({modalAprovacao.anexos.length})
                 </button>
               )}
 
