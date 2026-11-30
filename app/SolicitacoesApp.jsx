@@ -278,6 +278,13 @@ function conferidoEquipe(item) {
   return u && u.acao === 'conferido' ? u : null;
 }
 
+// O aprovador só vê a solicitação do portal cujo comprovante bateu, ou que o solicitante já conferiu e confirmou
+// ("Confirmar nossa conferência"). As com divergência ficam só com o solicitante até a confirmação.
+function visivelAoAprovador(item) {
+  const c = conferenciaPortal(item && item.observacoes);
+  return !c || c.ok || Boolean(conferidoEquipe(item));
+}
+
 function AlertaConferencia({ obs, className = '', item = null, onConferir = null }) {
   const c = conferenciaPortal(obs);
   if (!c) return null;
@@ -291,9 +298,12 @@ function AlertaConferencia({ obs, className = '', item = null, onConferir = null
         <button type="button" onClick={() => onConferir(item, false)} className="text-[11px] font-semibold underline opacity-90 hover:opacity-100">Desfazer</button>
       </div>
     ) : (
-      <button type="button" onClick={() => onConferir(item, true)} className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition">
-        <UserCheck className="w-4 h-4" /> Confirmar nossa conferência
-      </button>
+      <>
+        {!c.ok && <p className="mt-2 text-[11px] font-semibold text-amber-800">Esta solicitação só aparece para o aprovador depois que vocês conferirem e confirmarem.</p>}
+        <button type="button" onClick={() => onConferir(item, true)} className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition">
+          <UserCheck className="w-4 h-4" /> Confirmar nossa conferência
+        </button>
+      </>
     )
   ) : conf ? (
     <p className="mt-1.5 text-[11px] font-bold text-emerald-700 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Conferido pela equipe{conf.por ? ` · ${conf.por}` : ''} · {dataHora(conf.em)}</p>
@@ -420,12 +430,19 @@ function ConfirmarModal({ cfg, onClose }) {
 }
 
 export default function SolicitacoesApp() {
-  const [solicitacoes, setSolicitacoes] = useState([]);
+  const [solicitacoesTodas, setSolicitacoes] = useState([]);
   // tempo de resposta: respondidas dos 7 dias anteriores a hoje (comparação) e relógio do "pendente há mais tempo"
   const [respostas7d, setRespostas7d] = useState([]);
   const [agoraTempo, setAgoraTempo] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
   const perfil = PERFIL; // 'SOLICITANTE' ou 'APROVADOR' (definido pelo link)
+  // o aprovador não vê as do portal com divergência ainda não conferidas pelo solicitante
+  const solicitacoes = useMemo(
+    () => (perfil === 'APROVADOR' ? solicitacoesTodas.filter(visivelAoAprovador) : solicitacoesTodas),
+    [solicitacoesTodas, perfil]
+  );
+  const todasRef = useRef([]);
+  todasRef.current = solicitacoesTodas;
   const [pronto, setPronto] = useState(false);
   const [hoje, setHoje] = useState('');
   const [seguindoHoje, setSeguindoHoje] = useState(true);
@@ -848,13 +865,25 @@ export default function SolicitacoesApp() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'solicitacoes' },
         (payload) => {
-          playNotificationSound();
-          avisarSistema(payload);
-          if (payload.eventType === 'INSERT') {
-            toast.success(`Nova solicitação recebida: Pedido ${payload.new.cod_liberacao}`, {
+          // aprovador: a do portal com divergência ainda não conferida chega em silêncio (fica escondida);
+          // quando o solicitante confirma a conferência, ela aparece como nova
+          const antes = payload.new ? todasRef.current.find((i) => i.id === payload.new.id) : null;
+          const escondida = PERFIL === 'APROVADOR' && payload.new && !visivelAoAprovador(payload.new);
+          const liberadaAgora = PERFIL === 'APROVADOR' && payload.eventType === 'UPDATE' && payload.new && !escondida &&
+            ((antes && !visivelAoAprovador(antes)) || (!antes && (payload.new.historico || []).slice(-1).some((e) => e.acao === 'conferido')));
+          if (!escondida) {
+            playNotificationSound();
+            avisarSistema(liberadaAgora ? { ...payload, eventType: 'INSERT' } : payload);
+          }
+          if (payload.eventType === 'INSERT' || liberadaAgora) {
+            if (!escondida) toast.success(`Nova solicitação recebida: Pedido ${payload.new.cod_liberacao}`, {
               icon: '🔔',
               duration: 5000
             });
+            if (liberadaAgora) {
+              setSolicitacoes((prev) => (prev.some((item) => item.id === payload.new.id) ? prev.map((item) => (item.id === payload.new.id ? payload.new : item)) : [payload.new, ...prev]));
+              return;
+            }
             // a lista pode já ter recarregado com ela (quem enviou): não duplica
             // só entra na lista se cair no período exibido (ex.: olhando outro dia, a nova não aparece misturada)
             const { ini, fim } = periodoRef.current;
@@ -862,7 +891,7 @@ export default function SolicitacoesApp() {
           } else if (payload.eventType === 'UPDATE') {
             const reaberta = ehReabertura(solicitacoesRef.current.find((i) => i.id === payload.new.id), payload.new);
             const aguardando = aguardandoCadastro(payload.new) && !aguardandoCadastro(solicitacoesRef.current.find((i) => i.id === payload.new.id));
-            toast(reaberta
+            if (!escondida) toast(reaberta
               ? `Solicitação ${payload.new.cod_liberacao} reaberta — voltou para análise`
               : aguardando
               ? `Solicitação ${payload.new.cod_liberacao}: ${MOTIVO_AGUARDANDO}`
@@ -3035,7 +3064,7 @@ export default function SolicitacoesApp() {
               {editandoId ? 'Editar Solicitação' : 'Nova Solicitação'}
             </h2>
 
-            <AlertaConferencia obs={form.observacoes} className="mb-3" item={editandoId ? solicitacoes.find((i) => i.id === editandoId) || null : null} onConferir={conferirComprovante} />
+            <AlertaConferencia obs={form.observacoes} className="mb-3" item={editandoId ? solicitacoes.find((i) => i.id === editandoId) || null : null} onConferir={perfil === 'SOLICITANTE' ? conferirComprovante : null} />
             <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3">
               <div className="space-y-3 min-w-0">
               <div>
@@ -3380,7 +3409,7 @@ export default function SolicitacoesApp() {
             <p className="text-xs text-slate-500 mb-2">RCA: {modalAprovacao.rca}{modalAprovacao.solicitante ? ` · Solicitante: ${modalAprovacao.solicitante}` : ''}</p>
             <div className="mb-4">{pilulaTipo(modalAprovacao.tipo_solicitacao)}</div>
 
-            <AlertaConferencia obs={modalAprovacao.observacoes} className="mb-3" item={modalAprovacao} onConferir={conferirComprovante} />
+            <AlertaConferencia obs={modalAprovacao.observacoes} className="mb-3" item={modalAprovacao} onConferir={perfil === 'SOLICITANTE' ? conferirComprovante : null} />
             {modalAprovacao.observacoes && (
               <div className="bg-slate-50 p-3 rounded-lg text-xs text-slate-700 border border-slate-200 mb-4 whitespace-pre-wrap">
                 <strong>Obs. do Solicitante:</strong> {modalAprovacao.observacoes}
@@ -3492,7 +3521,7 @@ export default function SolicitacoesApp() {
             )}
             <p className="text-xs text-slate-500 mb-2">RCA: {modalDetalhe.rca}{modalDetalhe.solicitante ? ` · Solicitante: ${modalDetalhe.solicitante}` : ''}</p>
             <div className="mb-3 flex items-center gap-2 flex-wrap">{pilulaTipo(modalDetalhe.tipo_solicitacao)} {badge(modalDetalhe)}</div>
-            <AlertaConferencia obs={modalDetalhe.observacoes} className="mb-3" item={modalDetalhe} onConferir={conferirComprovante} />
+            <AlertaConferencia obs={modalDetalhe.observacoes} className="mb-3" item={modalDetalhe} onConferir={perfil === 'SOLICITANTE' ? conferirComprovante : null} />
             {modalDetalhe.observacoes && (
               <div className="bg-slate-50 p-3 rounded-lg text-xs text-slate-700 border border-slate-200 mb-3 whitespace-pre-wrap">
                 <strong>Observações:</strong> {modalDetalhe.observacoes}
