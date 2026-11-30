@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import { comprimirVideo } from '@/lib/comprimirVideo';
+import { carregarConferencia, cobrancaDoCliente, chavesUsadas, registrarNoPortal, ehComprovante, lerComprovante, modoDoTipo, conferir, textoConferencia } from '@/lib/conferencia';
 import { listarRcasPortal, notificarRcaPortal, rcasEmCache, mesmoCodigo, listarFuncionariosPortal, funcionariosEmCache } from '@/lib/portal';
 import toast from 'react-hot-toast';
 import confetti from 'canvas-confetti';
@@ -262,13 +263,14 @@ const TONS = {
 // Conferência feita pelo Portal do Representante (comprovantes): lê as observações que o portal grava
 function conferenciaPortal(obs) {
   const txt = String(obs || '');
-  if (!/Enviado pelo Portal do Representante/.test(txt)) return null;
+  const doApp = /Conferência automática \(app de Solicitações\)/.test(txt);
+  if (!doApp && !/Enviado pelo Portal do Representante/.test(txt)) return null;
   const linhas = txt.split('\n').map((l) => l.trim()).filter(Boolean);
   const comps = linhas.filter((l) => /^Comprovante \d+:/.test(l));
   const div = comps.filter((l) => /com divergência/.test(l)).length;
   const avisos = linhas.filter((l) => l.startsWith('• ')).map((l) => l.slice(2));
   const just = (linhas.find((l) => l.startsWith('Justificativa do RCA:')) || '').replace('Justificativa do RCA:', '').trim();
-  return { ok: !div && !avisos.length, div, total: comps.length, avisos, just };
+  return { ok: !div && !avisos.length, div, total: comps.length, avisos, just, doApp };
 }
 
 // Conferência confirmada pela equipe: última marca 'conferido' / 'conferido_desfeito' no histórico
@@ -282,7 +284,7 @@ function conferidoEquipe(item) {
 // ("Confirmar nossa conferência"). As com divergência ficam só com o solicitante até a confirmação.
 function visivelAoAprovador(item) {
   const c = conferenciaPortal(item && item.observacoes);
-  return !c || c.ok || Boolean(conferidoEquipe(item));
+  return !c || c.ok || c.doApp || Boolean(conferidoEquipe(item));   // conferido no app: o solicitante já viu
 }
 
 function AlertaConferencia({ obs, className = '', item = null, onConferir = null }) {
@@ -522,6 +524,7 @@ export default function SolicitacoesApp() {
   const [anexosExistentes, setAnexosExistentes] = useState([]); // já salvos (edição)
   const [anexosRemovidos, setAnexosRemovidos] = useState([]);   // marcados para remover ao salvar
   const [novosArquivos, setNovosArquivos] = useState([]);       // escolhidos agora (File[])
+  const [confComp, setConfComp] = useState(null);               // conferência automática dos comprovantes (regras do portal)
   const [anexosAbertoId, setAnexosAbertoId] = useState(null);   // janela de visualização
   const [comprimindo, setComprimindo] = useState(0);           // vídeos sendo comprimidos
   const [urlsAnexos, setUrlsAnexos] = useState({});
@@ -1058,6 +1061,39 @@ export default function SolicitacoesApp() {
     setNovosArquivos([]);
   };
 
+  // Conferência automática dos comprovantes anexados (mesmas regras do portal): roda quando muda o código, o tipo ou os anexos
+  useEffect(() => {
+    const cod = String(form.cod_liberacao || '').trim();
+    const modo = modoDoTipo(form.tipo_solicitacao);
+    const arqs = novosArquivos.filter(ehComprovante);
+    if (!modalAberto || editandoId || !modo || !/^\d{6}$/.test(cod) || !arqs.length) { setConfComp(null); return; }
+    let cancelado = false;
+    const t = setTimeout(async () => {
+      try {
+        setConfComp({ status: 'lendo', prog: 'Buscando os títulos do cliente…' });
+        const F = await carregarConferencia();
+        const cob = await cobrancaDoCliente(cod);
+        F.definirCalendario(cob.cal);
+        const hoje = F.cobIso(F.cobHoje());
+        const lidos = [];
+        for (let i = 0; i < arqs.length; i++) {
+          if (cancelado) return;
+          setConfComp({ status: 'lendo', prog: `Lendo o comprovante ${i + 1} de ${arqs.length}…` });
+          lidos.push(await lerComprovante(F, arqs[i], hoje, (pct) => !cancelado && setConfComp({ status: 'lendo', prog: `Lendo o comprovante ${i + 1} de ${arqs.length}… ${typeof pct === 'number' ? pct + '%' : ''}` })));
+        }
+        if (cancelado) return;
+        let r = conferir(F, lidos, cob, modo, hoje);
+        const chaves = [...new Set(r.arqs.flatMap((a) => a.chaves || []))];
+        const usadas = await chavesUsadas(chaves);
+        if (usadas.size) r = conferir(F, lidos, cob, modo, hoje, usadas);
+        if (!cancelado) setConfComp({ status: 'pronto', r, cob, modo });
+      } catch (e) {
+        if (!cancelado) setConfComp({ status: 'erro', msg: e.message || String(e) });
+      }
+    }, 500);
+    return () => { cancelado = true; clearTimeout(t); };
+  }, [modalAberto, editandoId, form.cod_liberacao, form.tipo_solicitacao, novosArquivos]);
+
   const fecharModalForm = () => {
     cancelarGravacao();
     setModalAberto(false);
@@ -1437,6 +1473,10 @@ export default function SolicitacoesApp() {
       return;
     }
 
+    if (confComp && confComp.status === 'lendo') {
+      toast.error('Aguarde terminar a conferência dos comprovantes.');
+      return;
+    }
     const qtdAnexos = anexosExistentes.length + novosArquivos.length;
     const clienteNovo = nomeStatus === 'nao_encontrado';
     // confere de novo na hora de enviar (outro funcionário pode ter acabado de mandar)
@@ -1517,19 +1557,24 @@ export default function SolicitacoesApp() {
     }
 
     // --- Criação ---
-    const { error } = await supabase.from('solicitacoes').insert([
+    // conferência automática dos comprovantes vai junto nas observações (o aprovador vê o mesmo alerta do portal)
+    const conf = confComp && confComp.status === 'pronto' && typeof window !== 'undefined' && window.FrigConferencia ? confComp.r : null;
+    const obsFinal = conf ? [String(form.observacoes || '').trim(), textoConferencia(window.FrigConferencia, conf)].filter(Boolean).join('\n\n') : form.observacoes;
+    const { data: criada, error } = await supabase.from('solicitacoes').insert([
       {
         solicitante,
         cod_liberacao: cod,
         nome_cliente: nome,
         rca,
         tipo_solicitacao: form.tipo_solicitacao,
-        observacoes: form.observacoes,
+        observacoes: obsFinal,
         anexos: anexosFinais,
         status: 'PENDENTE',
         data_enviada: new Date().toISOString()
       }
-    ]);
+    ]).select('id');
+    // guarda no portal os comprovantes conferidos (assim o mesmo comprovante não é usado de novo, aqui ou no portal)
+    if (!error && conf && criada && criada[0]) registrarNoPortal(criada[0].id, conf.arqs);
 
     if (error) {
       await removerArquivos(enviados.map((a) => a.path));
@@ -3423,6 +3468,45 @@ export default function SolicitacoesApp() {
                       </li>
                     ))}
                   </ul>
+                )}
+
+                {/* CONFERÊNCIA AUTOMÁTICA DOS COMPROVANTES (as mesmas regras do portal) */}
+                {confComp && (
+                  <div className={`mt-3 rounded-xl border p-3 text-xs fade-in ${confComp.status === 'erro' ? 'border-slate-200 bg-slate-50' : confComp.status === 'lendo' ? 'border-indigo-200 bg-indigo-50/50' : confComp.r.conf.bloq ? 'border-rose-300 bg-rose-50' : confComp.r.conf.alerta ? 'border-amber-300 bg-amber-50' : 'border-emerald-300 bg-emerald-50'}`}>
+                    {confComp.status === 'lendo' && (
+                      <p className="font-semibold text-indigo-700 flex items-center gap-2"><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Conferindo os comprovantes com a cobrança do cliente… <span className="font-normal text-indigo-500">{confComp.prog}</span></p>
+                    )}
+                    {confComp.status === 'erro' && (
+                      <p className="text-slate-600"><AlertCircle className="w-3.5 h-3.5 inline -mt-0.5 mr-1" />Não deu para conferir agora: {confComp.msg} A solicitação pode ser enviada normalmente.</p>
+                    )}
+                    {confComp.status === 'pronto' && (() => {
+                      const { r, cob } = confComp;
+                      const venc = r.cli.lib.filter((x) => x.i.st === 'atraso');
+                      const brl = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+                      const cor = { ok: 'text-emerald-700', alerta: 'text-amber-800', bloq: 'text-rose-700' };
+                      const ic = { ok: '✅', alerta: '⚠️', bloq: '⛔' };
+                      return (
+                        <div className="space-y-2">
+                          <p className={`font-black ${r.conf.bloq ? 'text-rose-800' : r.conf.alerta ? 'text-amber-900' : 'text-emerald-800'}`}>
+                            {r.conf.bloq ? '⛔ Atenção: tem comprovante com problema' : r.conf.alerta ? '⚠️ O comprovante não bateu 100% com a cobrança' : '✅ Comprovantes conferidos: bateram com os títulos do cliente'}
+                          </p>
+                          <p className="text-slate-600">
+                            Cobrança {cob.estado && cob.estado.atualizado_em ? `de ${new Date(cob.estado.atualizado_em).toLocaleDateString('pt-BR')}` : ''}: {r.cli.semTitulos ? 'cliente sem títulos em aberto' : `${venc.length} título${venc.length === 1 ? '' : 's'} vencido${venc.length === 1 ? '' : 's'}${venc.length ? ` (${brl(venc.reduce((s2, x) => s2 + Number(x.t.valor || 0), 0))})` : ''} · ${r.cli.av.length} a vencer`}
+                          </p>
+                          {r.arqs.map((a, k) => (
+                            <div key={k} className="rounded-lg bg-white/70 border border-white px-2.5 py-2">
+                              <p className="font-bold text-slate-700 truncate">{a.nome} <span className={a.resultado === 'ok' ? 'text-emerald-700' : 'text-amber-700'}>· {a.resultado === 'ok' ? 'conferido' : 'com divergência'}</span></p>
+                              <ul className="mt-1 space-y-0.5">
+                                {(a.checks || []).map((c, n) => <li key={n} className={cor[c.st] || 'text-slate-600'}>{ic[c.st] || '•'} {c.txt}</li>)}
+                              </ul>
+                            </div>
+                          ))}
+                          {(r.conf.geral || []).map((g, n) => <p key={n} className={cor[g.st] || 'text-slate-700'}>{ic[g.st] || '•'} {g.txt}</p>)}
+                          <p className="text-[11px] text-slate-500">O resultado vai junto nas observações para o aprovador. Mesmo com divergência, dá para enviar.</p>
+                        </div>
+                      );
+                    })()}
+                  </div>
                 )}
               </div>
 
