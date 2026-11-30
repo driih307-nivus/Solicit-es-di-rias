@@ -10,7 +10,7 @@ import {
   Clock, CheckCircle2, XCircle, AlertCircle, Plus, Search,
   Download, RefreshCw, UserCheck, Send, MessageSquare, Shield, User,
   Pencil, Trash2, X, CalendarDays,
-  Paperclip, FileText, Music, Image as ImageIcon, Video, ExternalLink, Mic, Square, Eye, Bell, BellOff, Sun, Moon, RotateCcw, GripVertical, Printer, Timer, TrendingDown, TrendingUp, ArrowUpToLine
+  Paperclip, FileText, Music, Image as ImageIcon, Video, ExternalLink, Mic, Square, Eye, Bell, BellOff, Sun, Moon, RotateCcw, GripVertical, Printer, Timer, TrendingDown, TrendingUp, ArrowUpToLine, ChevronDown
 } from 'lucide-react';
 
 const TIPOS_SOLICITACAO = [
@@ -1870,6 +1870,20 @@ export default function SolicitacoesApp() {
     return () => { vivo = false; clearInterval(t1); clearInterval(t2); };
   }, []);
 
+  // De onde vêm as solicitações do período exibido: Portal do Representante x cada funcionário (só no link do solicitante)
+  const origens = useMemo(() => {
+    const m = new Map();
+    solicitacoes.forEach((i) => {
+      const portal = i.solicitante === 'Portal do Representante' || /Enviado pelo Portal do Representante/.test(String(i.observacoes || ''));
+      const k = portal ? 'Portal do Representante' : (String(i.solicitante || '').trim() || 'Sem solicitante informado');
+      m.set(k, (m.get(k) || 0) + 1);
+    });
+    const total = solicitacoes.length;
+    const lista = [...m.entries()].map(([nome, n]) => ({ nome, n, pct: total ? (n / total) * 100 : 0, portal: nome === 'Portal do Representante' }))
+      .sort((a, b) => (b.portal - a.portal) || (b.n - a.n));
+    return { total, lista };
+  }, [solicitacoes]);
+
   const tempoResposta = useMemo(() => {
     const doSol = (i) => !filtroSolicitante || (i.solicitante || '') === filtroSolicitante;
     const base = solicitacoes.filter((i) => noPeriodo(i, dataInicio, dataFim) && doSol(i));
@@ -2548,6 +2562,46 @@ export default function SolicitacoesApp() {
             );
           })()}
         </div>
+
+        {/* DE ONDE VÊM AS SOLICITAÇÕES (só para o solicitante): Portal do Representante x funcionários, no período exibido */}
+        {perfil === 'SOLICITANTE' && origens.total > 0 && (() => {
+          const CORES = ['bg-indigo-500', 'bg-amber-500', 'bg-sky-500', 'bg-rose-500', 'bg-violet-500', 'bg-teal-500', 'bg-orange-500', 'bg-slate-500'];
+          let k = 0;
+          const cor = (o) => (o.portal ? 'bg-emerald-500' : CORES[(k++) % CORES.length]);
+          const linhas = origens.lista.map((o) => ({ ...o, cor: cor(o) }));
+          const pct = (v) => `${v.toLocaleString('pt-BR', { maximumFractionDigits: v < 10 ? 1 : 0 })}%`;
+          const portal = linhas.find((o) => o.portal);
+          return (
+            <details className="fade-up bg-white rounded-xl border border-slate-200 shadow-sm group">
+              <summary className="cursor-pointer list-none p-4 flex items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-slate-600">De onde vêm as solicitações <span className="font-normal text-slate-400">· {origens.total} no período</span></p>
+                  <div className="mt-1.5 h-2.5 rounded-full bg-slate-100 overflow-hidden flex">
+                    {linhas.map((o) => <span key={o.nome} className={`${o.cor} h-full`} style={{ width: `${o.pct}%` }} title={`${o.nome}: ${pct(o.pct)}`} />)}
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    <b className="text-emerald-700">{portal ? pct(portal.pct) : '0%'}</b> pelo Portal do Representante · <b className="text-slate-700">{pct(100 - (portal ? portal.pct : 0))}</b> pela equipe
+                  </p>
+                </div>
+                <ChevronDown className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180 shrink-0" />
+              </summary>
+              <div className="px-4 pb-4 space-y-1.5">
+                {linhas.map((o) => (
+                  <button key={o.nome} type="button"
+                    onClick={() => !o.portal && o.nome !== 'Sem solicitante informado' && setFiltroSolicitante(filtroSolicitante === o.nome ? '' : o.nome)}
+                    title={o.portal ? '' : 'Filtrar a lista por este funcionário'}
+                    className={`w-full text-left flex items-center gap-2 text-xs rounded-lg px-2 py-1.5 ${o.portal ? 'cursor-default' : 'hover:bg-slate-50'} ${filtroSolicitante === o.nome ? 'bg-indigo-50 ring-1 ring-indigo-200' : ''}`}>
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${o.cor}`} />
+                    <span className="flex-1 min-w-0 truncate font-semibold text-slate-700">{o.nome}</span>
+                    <span className="text-slate-500">{o.n}</span>
+                    <span className="w-12 text-right font-bold text-slate-800">{pct(o.pct)}</span>
+                  </button>
+                ))}
+                <p className="text-[10px] text-slate-400 pt-1">Conta as solicitações do dia ou período que está na tela (troque a data para ver outros dias).</p>
+              </div>
+            </details>
+          );
+        })()}
 
         {/* PENDENTES DE DIAS ANTERIORES */}
         {seguindoHoje && pendentesAnteriores > 0 && (
