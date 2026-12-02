@@ -4,7 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import { comprimirVideo } from '@/lib/comprimirVideo';
 import { carregarConferencia, cobrancaDoCliente, chavesUsadas, registrarNoPortal, ehComprovante, lerComprovante, modoDoTipo, conferir, textoConferencia } from '@/lib/conferencia';
-import { listarRcasPortal, notificarRcaPortal, rcasEmCache, mesmoCodigo, listarFuncionariosPortal, funcionariosEmCache } from '@/lib/portal';
+import { listarRcasPortal, notificarRcaPortal, avisarExcluidasPortal, rcasEmCache, mesmoCodigo, listarFuncionariosPortal, funcionariosEmCache } from '@/lib/portal';
 import toast from 'react-hot-toast';
 import confetti from 'canvas-confetti';
 import {
@@ -1620,6 +1620,7 @@ export default function SolicitacoesApp() {
       toast.error('Não foi possível excluir. Verifique a permissão de DELETE (RLS) da tabela.', { id: toastId });
     } else {
       await removerArquivos((item.anexos || []).map((a) => a.path));
+      avisarExcluidasPortal([item.id]); // libera o anexo de novo no portal do RCA
       setSolicitacoes((prev) => prev.filter((x) => x.id !== item.id));
       toast.success('Solicitação excluída.', { id: toastId });
     }
@@ -2176,6 +2177,7 @@ export default function SolicitacoesApp() {
       }
       if (apagados.size) {
         await removerArquivos(itens.filter((i) => apagados.has(i.id)).flatMap((i) => (i.anexos || []).map((a) => a.path)));
+        avisarExcluidasPortal([...apagados]); // libera o anexo de novo no portal do RCA
         setSolicitacoes((prev) => prev.filter((x) => !apagados.has(x.id)));
         setSelecionados((prev) => new Set([...prev].filter((id) => !apagados.has(id))));
       }
