@@ -287,7 +287,9 @@ function visivelAoAprovador(item) {
   return !c || c.ok || c.doApp || Boolean(conferidoEquipe(item));   // conferido no app: o solicitante já viu
 }
 
-function AlertaConferencia({ obs, className = '', item = null, onConferir = null }) {
+function AlertaConferencia({ obs, className = '', item = null, onConferir = null, onRejeitar = null }) {
+  const [rejeitando, setRejeitando] = useState(false);
+  const [motivoRej, setMotivoRej] = useState('');
   const c = conferenciaPortal(obs);
   if (!c) return null;
   const conf = item ? conferidoEquipe(item) : null;
@@ -302,9 +304,30 @@ function AlertaConferencia({ obs, className = '', item = null, onConferir = null
     ) : (
       <>
         {!c.ok && <p className="mt-2 text-[11px] font-semibold text-amber-800">Esta solicitação só aparece para o aprovador depois que vocês conferirem e confirmarem.</p>}
-        <button type="button" onClick={() => onConferir(item, true)} className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition">
-          <UserCheck className="w-4 h-4" /> Confirmar nossa conferência
-        </button>
+        <div className={`mt-2 grid gap-2 ${onRejeitar && !c.ok && item.status === 'PENDENTE' ? 'grid-cols-2' : 'grid-cols-1'}`}>
+          {onRejeitar && !c.ok && item.status === 'PENDENTE' && (
+            <button type="button" onClick={() => setRejeitando((v) => !v)} className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 transition">
+              <XCircle className="w-4 h-4" /> Rejeitar
+            </button>
+          )}
+          <button type="button" onClick={() => onConferir(item, true)} className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition">
+            <UserCheck className="w-4 h-4" /> Confirmar nossa conferência
+          </button>
+        </div>
+        {rejeitando && onRejeitar && !c.ok && item.status === 'PENDENTE' && (
+          <div className="mt-2 rounded-lg border border-rose-300 bg-white p-2.5 space-y-2 fade-in">
+            <label htmlFor="motivo-rejeicao" className="block text-[11px] font-bold text-rose-800">Nossa justificativa (o RCA recebe no portal)</label>
+            <textarea id="motivo-rejeicao" rows={3} value={motivoRej} onChange={(e) => setMotivoRej(e.target.value)} autoFocus
+              placeholder="Ex.: título já baixado. Confira a cobrança do cliente e sincronize o aplicativo."
+              className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-rose-400" />
+            <div className="flex gap-2 justify-end">
+              <button type="button" onClick={() => { setRejeitando(false); setMotivoRej(''); }} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100">Cancelar</button>
+              <button type="button" disabled={!motivoRej.trim()} onClick={() => onRejeitar(item, motivoRej.trim())} className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5">
+                <XCircle className="w-4 h-4" /> Rejeitar (NÃO)
+              </button>
+            </div>
+          </div>
+        )}
       </>
     )
   ) : conf ? (
@@ -1763,6 +1786,54 @@ export default function SolicitacoesApp() {
     setModalDetalhe((m) => (m && m.id === novo.id ? novo : m));
   };
 
+  // Rejeitar pela conferência (solicitante): comprovante com divergência que não serve (ex.: título já baixado).
+  // Responde NÃO com a nossa justificativa e avisa o RCA no portal, sem passar pelo aprovador.
+  const rejeitarPelaConferencia = (item, motivo) => {
+    const por = solicitanteSalvo() || 'Solicitante';
+    pedirConfirmacao({
+      titulo: 'Rejeitar solicitação?',
+      mensagem: 'A solicitação fica como NÃO e o representante recebe a nossa justificativa no portal.',
+      icone: <XCircle className="w-5 h-5" />,
+      tom: 'rose',
+      textoConfirmar: 'Rejeitar (NÃO)',
+      detalhes: [
+        ['Cód. cliente', item.cod_liberacao],
+        ['Cliente', item.nome_cliente],
+        ['RCA', item.rca],
+        ['Rejeitado por', por],
+        ['Justificativa', motivo]
+      ],
+      onConfirm: async () => {
+        const em = new Date().toISOString();
+        const toastId = toast.loading('Rejeitando...');
+        const { data, error } = await supabase
+          .from('solicitacoes')
+          .update({
+            status: 'NAO',
+            motivo_recusa: motivo,
+            data_finalizada: em,
+            historico: [...(item.historico || []), { acao: 'respondida', em, por, perfil, status: 'NAO', pela_conferencia: true }]
+          })
+          .eq('id', item.id)
+          .select();
+        if (error || !data || !data.length) {
+          toast.error('Não foi possível rejeitar: ' + (error ? error.message : 'sem permissão de UPDATE'), { id: toastId, duration: 8000 });
+          return;
+        }
+        toast.error('Solicitação REJEITADA (NÃO)', { id: toastId });
+        const novo = data[0];
+        setSolicitacoes((prev) => prev.map((i) => (i.id === novo.id ? novo : i)));
+        setModalDetalhe((m) => (m && m.id === novo.id ? novo : m));
+        if (editandoId === novo.id) fecharModalForm();
+        notificarRcaPortal(novo.id).then((r) => {
+          if (r?.ok && !r.ja_enviada) toast.success(`RCA ${r.rca} notificado no portal${r.enviados ? '' : ' (sem notificação ativa no celular; fica no card Notificações)'}.`, { icon: '📲', duration: 5000 });
+          else if (r?.motivo === 'rca_nao_cadastrado') toast(`RCA ${r.rca || ''} não está cadastrado no portal: não foi notificado.`, { icon: '⚠️', duration: 6000 });
+          else if (!r?.ok && !r?.ja_enviada) toast(`Não foi possível notificar o RCA no portal${r?.error ? ': ' + r.error : ''}.`, { icon: '⚠️', duration: 6000 });
+        });
+      }
+    });
+  };
+
   // Subir ao topo: volta a solicitação para o começo da lista, sem mudar status nem data de envio
   const subirAoTopo = async (item) => {
     const em = new Date().toISOString();
@@ -3166,7 +3237,7 @@ export default function SolicitacoesApp() {
               {editandoId ? 'Editar Solicitação' : 'Nova Solicitação'}
             </h2>
 
-            <AlertaConferencia obs={form.observacoes} className="mb-3" item={editandoId ? solicitacoes.find((i) => i.id === editandoId) || null : null} onConferir={perfil === 'SOLICITANTE' ? conferirComprovante : null} />
+            <AlertaConferencia key={editandoId || 'nova'} obs={form.observacoes} className="mb-3" item={editandoId ? solicitacoes.find((i) => i.id === editandoId) || null : null} onConferir={perfil === 'SOLICITANTE' ? conferirComprovante : null} onRejeitar={perfil === 'SOLICITANTE' ? rejeitarPelaConferencia : null} />
             <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3">
               <div className="space-y-3 min-w-0">
               <div>
@@ -3664,7 +3735,7 @@ export default function SolicitacoesApp() {
             )}
             <p className="text-xs text-slate-500 mb-2">RCA: {modalDetalhe.rca}{modalDetalhe.solicitante ? ` · Solicitante: ${modalDetalhe.solicitante}` : ''}</p>
             <div className="mb-3 flex items-center gap-2 flex-wrap">{pilulaTipo(modalDetalhe.tipo_solicitacao)} {badge(modalDetalhe)}</div>
-            <AlertaConferencia obs={modalDetalhe.observacoes} className="mb-3" item={modalDetalhe} onConferir={perfil === 'SOLICITANTE' ? conferirComprovante : null} />
+            <AlertaConferencia key={modalDetalhe.id} obs={modalDetalhe.observacoes} className="mb-3" item={modalDetalhe} onConferir={perfil === 'SOLICITANTE' ? conferirComprovante : null} onRejeitar={perfil === 'SOLICITANTE' ? rejeitarPelaConferencia : null} />
             {modalDetalhe.observacoes && (
               <div className="bg-slate-50 p-3 rounded-lg text-xs text-slate-700 border border-slate-200 mb-3 whitespace-pre-wrap">
                 <strong>Observações:</strong> {modalDetalhe.observacoes}
